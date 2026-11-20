@@ -276,6 +276,16 @@ Exit codes: 2 data, 3 Excel, 4 HTML, 5 summary (mapped to messages by the workfl
   * Triggers: manual (`workflow_dispatch`, input `telegram` default true) + **schedule
     `45 14 * * 1-5` = 20:15 IST Mon–Fri** (user wants this kept) + **`55 8 * * 1-5` = ~14:30 IST Mon–Fri
     midday update** (added 2026-10-08 at the user's request; sets `RUN_KIND=midday`, Telegram `--mode midday`). Concurrency group `run-etf-strategy`.
+  * **Late-run guard** (2026-11-20, first step `timing`, output `notify`): since ~2026-10-30 GitHub
+    starts scheduled runs **6–10 h late** (GitHub-side; workflow unchanged — midday arrived ~22:00–00:30,
+    evening ~02:00–05:00 IST). A scheduled run that starts outside its window **still updates the page
+    but sends no Telegram**: midday only 09:00–15:59 IST, evening only 20:00–23:59 IST. Manual run with
+    `telegram` unticked = also silent. Shown as an Actions "Silent run" notice. User chose this over an
+    external scheduler (cron-job.org / Google Apps Script calling `workflow_dispatch`) — re-offer that if
+    the delays continue and the user wants alerts on time.
+  * **Alert baseline** for de-duplication = `notified_summary.json[.enc]` on Pages = summary of the last
+    run that SENT Telegram (silent runs carry it forward), so an alert first seen by a silent run is
+    still sent by the next on-time run. Falls back to `summary.json[.enc]` if missing.
   * Job `run-strategy` (contents: write): checkout → Python 3.14 → `pip install -r requirements.txt` →
     run script `--force` (exit-code → error titles) → **Verify reports** (incl. **privacy check**: public
     page/summary must not contain My Account) → **Save entry-day decision** (commits `live_state/`) →
@@ -289,7 +299,8 @@ Exit codes: 2 data, 3 Excel, 4 HTML, 5 summary (mapped to messages by the workfl
   * Job `keepalive` (schedule only): `gh api -X PUT …/workflows/run_strategy.yml/enable` (prevents the
     60-day auto-disable).
 * **Workflow "Entry Day Reminder"** (`entry_day_reminder.yml`): cron `30 8 1-7 * *` (14:00 IST, days 1–7),
-  silent unless today is the entry day; manual run (input `force`, default true) sends a 🧪 TEST
+  silent unless today is the entry day; **silent if the run starts at/after 15:15 IST** (late GitHub
+  cron, `LATE_AFTER`; on 2026-11-02 the 14:00 cron fired at 00:10 next day → no reminder); manual run (input `force`, default true) sends a 🧪 TEST
   reminder; own keepalive job.
 * **Privacy design (user requirement)**: real account data must never be public. → Full page/summary only
   **encrypted**; without `PAGE_PASSWORD` the Pages site gets the public variant (no My Account); **no
@@ -336,8 +347,8 @@ Exit codes: 2 data, 3 Excel, 4 HTML, 5 summary (mapped to messages by the workfl
 * **Telegram** (`notify_telegram.py`): 🛒 order plan, ⛔ data incomplete, ✅ entry-day rebalance
   recorded, ⚠️ exit risk (stop hit / within 5% / outside top 6), ⚠️ data delayed, 📊 daily summary (incl.
   👤 My account, 📈 since start, 🧾 execution vs close), 👤 your account (reference) stop levels from your
-  fills hit/near, ❌ run failed; evening mode de-duplicates alerts
-  against the previously published summary; manual runs always send. Reminder script sends 🔔.
+  fills hit/near, ❌ run failed; scheduled modes de-duplicate alerts
+  against the last summary that was sent (`notified_summary`, see §9); late scheduled runs send nothing; manual runs always send. Reminder script sends 🔔.
 
 ---
 
@@ -411,6 +422,9 @@ Exit codes: 2 data, 3 Excel, 4 HTML, 5 summary (mapped to messages by the workfl
 15. ~14:30 IST midday scheduled update (live prices, full SL detail; keeps a choice saved earlier that
     day); per-position SL lines in all summaries; reminder mentions the 14:30 fallback.
 16. Display fixes + mobile/desktop UX redesign, Plotly from CDN (page 5 MB → 0.25 MB); see §10.
+17. 2026-11-20 late-run guard: GitHub cron delays (6–10 h since 2026-10-30) caused midday alerts at
+    ~23:00 and evening alerts at ~03:00–05:00 IST, and a missed Nov 2 reminder. Late scheduled runs now
+    update the page silently; reminder silent after 15:15 IST; alert baseline `notified_summary` (§9).
 
 ## 14. What was tried and did NOT work / was reverted (don't repeat)
 
@@ -455,6 +469,9 @@ Exit codes: 2 data, 3 Excel, 4 HTML, 5 summary (mapped to messages by the workfl
 
 ### Open options offered to the user (not decided / not built)
 * Move the entry-day reminder from 14:00 to **13:45 IST** (GitHub cron can be late).
+* **External scheduler** for on-time runs (cron-job.org or Google Apps Script → GitHub
+  `workflow_dispatch` API with a fine-grained token, Actions: write, this repo only, created and stored
+  by the user). Offered 2026-11-20; user chose only the late-run guard for now.
 * From the suggestion list (letters as presented to the user):
   **A** liquidity check in the order plan (e.g. INTERNET shows zero volume), **B** ETF premium/discount
   vs NAV (AMFI), **C** price sanity check (±15% moves), **D** "enter your fills" follow-up reminder,

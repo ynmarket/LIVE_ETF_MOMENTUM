@@ -48,6 +48,8 @@ Repo: https://github.com/ynmarket/LIVE_ETF_MOMENTUM · Page: https://ynmarket.gi
 7. **Keep the 20:15 IST evening schedule** (and its keep-alive) and the ~14:30 IST midday update (added at the
    user's request 2026-10-08; it never replaces an entry-day choice already saved that day). The 08:15 morning run was removed on
    purpose (Yahoo withdraws the previous day's prices overnight) — do not re-add it.
+   GitHub often starts these runs hours late; a **late-run guard** keeps late scheduled runs silent on
+   Telegram (page still updated) — see handover §9.
 8. **Universe changes only exactly as instructed** (a swap was once reverted at the user's request).
 9. Investment decisions are the user's; the system only reports what the strategy rules produce.
 10. When the system changes, **update `handover.md`** (and this file if a rule changes) in the same commit.

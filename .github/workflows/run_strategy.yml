@@ -32,8 +32,37 @@ jobs:
       contents: write          # to commit live_state/entry_decisions.json (entry-day decisions)
     outputs:
       problem: ${{ steps.diagnose.outputs.problem }}
+      notify: ${{ steps.timing.outputs.notify }}
 
     steps:
+      # LATE-RUN GUARD. Since 2026-10-30 GitHub starts scheduled runs 6–10 hours late (GitHub-side
+      # delay, not this repo). A scheduled run that starts outside its time window still updates the
+      # page, but sends NO Telegram message (no midday alert after the market closed, no night alerts).
+      #   midday cron  (14:25 IST): Telegram only if the run starts before 16:00 IST
+      #   evening cron (20:15 IST): Telegram only if the run starts 20:00–23:59 IST (same evening)
+      - name: Check run timing (late scheduled runs stay silent)
+        id: timing
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          TELEGRAM_INPUT: ${{ inputs.telegram }}
+        run: |
+          hhmm=$(TZ=Asia/Kolkata date '+%H%M'); now=$((10#$hhmm)); at=$(TZ=Asia/Kolkata date '+%a %H:%M')
+          notify=true; why="on time ($at IST)"
+          if [ "$EVENT" = "schedule" ]; then
+            case "$SCHEDULE" in
+              "55 8 * * 1-5")  if [ $now -ge 1600 ] || [ $now -lt 900 ]; then notify=false
+                                 why="midday run started late ($at IST, market closed)"; fi ;;
+              "45 14 * * 1-5") if [ $now -lt 2000 ]; then notify=false
+                                 why="evening run started late ($at IST)"; fi ;;
+            esac
+          elif [ "$TELEGRAM_INPUT" != "true" ]; then
+            notify=false; why="manual run with Telegram unticked"
+          fi
+          echo "notify=$notify" >> "$GITHUB_OUTPUT"
+          if [ "$notify" = "true" ]; then echo "Telegram: yes — $why"
+          else echo "::notice title=Silent run::$why — page is updated, no Telegram message."; fi
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -109,22 +138,31 @@ jobs:
             echo "No new entry-day decision."
           fi
 
-      # The summary currently on GitHub Pages = the last successful run. Used only so the
-      # Telegram step does not repeat alerts that were already sent.
-      #   With PAGE_PASSWORD set, the published summary is encrypted (summary.json.enc).
+      # Baseline for de-duplicating Telegram alerts = the summary of the LAST RUN THAT SENT TELEGRAM
+      # (published as notified_summary.json[.enc]; silent runs carry it forward unchanged, so an
+      # alert first seen by a silent late run is still sent by the next on-time run). Falls back to
+      # the page's summary.json[.enc] if no baseline was published yet.
+      #   With PAGE_PASSWORD set, the published summaries are encrypted (.enc).
       - name: Fetch previously published summary
         env:
           PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"; repo="${GITHUB_REPOSITORY#*/}"
           base="https://${owner}.github.io/${repo}"
-          if [ -n "$PAGE_PASSWORD" ] && curl -fsSL --max-time 20 "${base}/summary.json.enc?run=${GITHUB_RUN_ID}" -o /tmp/prev.enc; then
-            python page_crypto.py dec /tmp/prev.enc reports/previous_summary.json \
-              || { echo "Previous summary could not be decrypted (password changed?)"; rm -f reports/previous_summary.json; }
-          else
-            curl -fsSL --max-time 20 "${base}/summary.json?run=${GITHUB_RUN_ID}" -o reports/previous_summary.json \
-              || { echo "No previous summary published yet (first run?)"; rm -f reports/previous_summary.json; }
-          fi
+          ext=""; [ -n "$PAGE_PASSWORD" ] && ext=".enc"
+          rm -f reports/previous_summary.json
+          for f in notified_summary summary; do
+            if curl -fsSL --max-time 20 "${base}/${f}.json${ext}?run=${GITHUB_RUN_ID}" -o "/tmp/prev.json${ext}"; then
+              if [ -n "$ext" ]; then
+                python page_crypto.py dec /tmp/prev.json.enc reports/previous_summary.json \
+                  || { echo "Previous summary could not be decrypted (password changed?)"; rm -f reports/previous_summary.json; }
+              else
+                cp /tmp/prev.json reports/previous_summary.json
+              fi
+              echo "Alert baseline: ${f}.json${ext}"; break
+            fi
+          done
+          [ -f reports/previous_summary.json ] || echo "No previous summary published yet (first run?)"
 
       # PRIVACY: no report, Excel or plain summary is attached to the run (artifacts of a public
       # repository can be downloaded by any signed-in GitHub user). The Telegram job only receives
@@ -178,6 +216,7 @@ jobs:
       - name: Prepare Pages site
         env:
           PAGE_PASSWORD: ${{ secrets.PAGE_PASSWORD }}
+          NOTIFY: ${{ steps.timing.outputs.notify }}
         run: |
           mkdir -p public
           if [ -n "$PAGE_PASSWORD" ]; then
@@ -188,6 +227,14 @@ jobs:
             cp reports/ETF_Momentum_Test_1_Report_public.html public/index.html
             cp reports/summary_public.json public/summary.json
             echo "::warning title=Public page::PAGE_PASSWORD secret not set — published WITHOUT My Account."
+          fi
+          # Alert baseline: this run's summary if it sends Telegram, else carry the old one forward
+          if [ "$NOTIFY" = "false" ]; then src=reports/previous_summary.json
+          elif [ -n "$PAGE_PASSWORD" ]; then src=reports/summary.json
+          else src=reports/summary_public.json; fi
+          if [ -f "$src" ]; then
+            if [ -n "$PAGE_PASSWORD" ]; then python page_crypto.py enc "$src" public/notified_summary.json.enc
+            else cp "$src" public/notified_summary.json; fi
           fi
           ls -l public/
 
@@ -219,8 +266,9 @@ jobs:
   notify:
     name: Telegram alerts
     needs: [run-strategy, deploy-pages]
-    # Scheduled runs always notify; manual runs only when the "telegram" box is ticked
-    if: always() && (github.event_name == 'schedule' || inputs.telegram)
+    # Scheduled runs notify unless they started late (late-run guard above); manual runs only when
+    # the "telegram" box is ticked
+    if: always() && needs.run-strategy.outputs.notify != 'false' && (github.event_name == 'schedule' || inputs.telegram)
     runs-on: ubuntu-latest
     timeout-minutes: 5
 

@@ -8,6 +8,7 @@ strategy, saves anything or changes the report.
 Entry day = first trading day of the month, taken from real NSE trading data (NIFTYBEES on Yahoo),
 so weekends and exchange holidays are handled: today must have a trading bar with volume and no
 earlier day this month may have one (Yahoo's zero-volume holiday placeholder bars are ignored).
+Late-run guard: if the run starts at or after 15:15 IST (GitHub cron delay), no reminder is sent.
 
 Usage:
   python entry_day_reminder.py                      # check today (IST), send if entry day
@@ -25,6 +26,7 @@ from notify_telegram import esc, send
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CALENDAR_SYMBOL = "NIFTYBEES.NS"           # liquid ETF: a bar on every NSE trading day
+LATE_AFTER = "15:15"                       # IST: a scheduled run starting this late sends nothing
 
 
 def trading_days_this_month(day):
@@ -82,9 +84,14 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print the message instead of sending it")
     args = ap.parse_args()
 
-    day = date.fromisoformat(args.today) if args.today else datetime.now(IST).date()
+    now = datetime.now(IST)
+    day = date.fromisoformat(args.today) if args.today else now.date()
     if args.force:
         is_entry, reason = True, "forced test reminder"
+    elif not args.today and now.strftime("%H:%M") >= LATE_AFTER:
+        # Late-run guard: GitHub sometimes starts the 14:00 cron hours late. A reminder to place
+        # orders is useless once the market is about to close, so a late run stays silent.
+        is_entry, reason = False, f"run started late ({now:%H:%M} IST, after {LATE_AFTER}) — no reminder"
     else:
         is_entry, reason = check_entry_day(day)
     print(f"{day} ({day:%a}): entry day = {is_entry} — {reason}")
