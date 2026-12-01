@@ -160,6 +160,16 @@
       "saved": {
         "at_ist": "2026-12-01 15:28",
         "run_id": "46621828137"
+      },
+      "closes": {
+        "BANKBEES": 666.79,
+        "EBBETF0430": 1609.66,
+        "ITBEES": 37.1,
+        "MAFANG": 245.32,
+        "MONQ50": 227.64,
+        "PHARMABEES": 30.46,
+        "PSUBNKBEES": 108.01,
+        "PVTBANIETF": 32.12
       }
     }
   }
