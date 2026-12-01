@@ -115,7 +115,7 @@
     },
     "2026-12": {
       "entry_date": "2026-12-01",
-      "decided_from": "entry-day run, live prices 15:25 IST",
+      "decided_from": "entry-day run, live prices 15:28 IST",
       "top6": [
         "MONQ50",
         "MAFANG",
@@ -146,20 +146,20 @@
         "PHARMABEES"
       ],
       "scores": {
-        "MONQ50": 60.7766,
-        "MAFANG": 21.708,
-        "PHARMABEES": 17.0111,
-        "PVTBANIETF": 16.4954,
-        "PSUBNKBEES": 15.0511,
-        "BANKBEES": 14.2038,
+        "MONQ50": 60.4944,
+        "MAFANG": 21.7279,
+        "PHARMABEES": 16.9342,
+        "PVTBANIETF": 16.2059,
+        "PSUBNKBEES": 15.1256,
+        "BANKBEES": 14.1952,
         "MOREALTY": 14.0732,
-        "TOP10ADD": 10.6365,
-        "MOTOUR": 10.0327,
-        "NIFTYBEES": 8.2192
+        "TOP10ADD": 10.4563,
+        "MOTOUR": 9.9556,
+        "NIFTYBEES": 8.1644
       },
       "saved": {
-        "at_ist": "2026-12-01 15:25",
-        "run_id": "46621329717"
+        "at_ist": "2026-12-01 15:28",
+        "run_id": "46621828137"
       }
     }
   }
