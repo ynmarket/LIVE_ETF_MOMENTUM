@@ -112,6 +112,55 @@
         "MONQ50": 213.8,
         "PHARMABEES": 27.87
       }
+    },
+    "2026-12": {
+      "entry_date": "2026-12-01",
+      "decided_from": "entry-day run, live prices 10:04 IST",
+      "top6": [
+        "MONQ50",
+        "MAFANG",
+        "PHARMABEES",
+        "PVTBANIETF",
+        "MOREALTY",
+        "PSUBNKBEES"
+      ],
+      "buy": [
+        "PVTBANIETF",
+        "MOREALTY",
+        "PSUBNKBEES"
+      ],
+      "skip": [],
+      "sell": [
+        {
+          "symbol": "ITBEES",
+          "reason": "Rotation"
+        },
+        {
+          "symbol": "EBBETF0430",
+          "reason": "Rotation"
+        }
+      ],
+      "hold": [
+        "MONQ50",
+        "MAFANG",
+        "PHARMABEES"
+      ],
+      "scores": {
+        "MONQ50": 61.6054,
+        "MAFANG": 21.5888,
+        "PHARMABEES": 16.8958,
+        "PVTBANIETF": 15.9164,
+        "MOREALTY": 14.8284,
+        "PSUBNKBEES": 14.4066,
+        "BANKBEES": 13.7343,
+        "TOP10ADD": 10.4703,
+        "MOTOUR": 9.6003,
+        "MOM50": 7.8325
+      },
+      "saved": {
+        "at_ist": "2026-12-01 10:05",
+        "run_id": "46576695674"
+      }
     }
   }
 }
