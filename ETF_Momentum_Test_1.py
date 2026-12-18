@@ -951,6 +951,33 @@ else:
               decisions=entry_decisions(_saved_today) if kept_decision else None)
     act_log = [a for a in _pv["log"] if a["date"] == AS_OF.date() and a["signal_date"] == AS_OF.date()]
 acts = {k: [a for a in act_log if a["action"] == k] for k in ("BUY", "HOLD", "SELL", "SKIP")}
+
+
+# ── Buy amounts and cash check (reporting only — the engine above already decided every number) ──
+# The engine buys in rank order with min(target, cash left), so when held winners have grown, the last
+# buy gets only the cash that is left. Each BUY line shows the amount the engine actually uses; a buy
+# smaller than its full target is marked "limited by cash" so it is never mistaken for target ÷ price.
+def _cash_limited(a):
+    """True when the engine bought fewer units than target ÷ price because cash ran out."""
+    t, p = a.get("target"), a.get("price")
+    return bool(t and p and a["qty"] < math.floor(t / p))
+
+
+_buy_total = sum(a["value"] for a in acts["BUY"])
+_sell_total = sum(a["value"] for a in acts["SELL"])
+_buy_full = sum(math.floor(a["target"] / a["price"]) * a["price"] for a in acts["BUY"] if a.get("target"))
+_ins_cash = [a for a in acts["SKIP"] if a["reason"] == "Insufficient cash"]
+if act_mode == "executed" or not (acts["BUY"] or _ins_cash):
+    cash_check = None
+else:
+    _cash_after = float(_pv["cash"])                      # strategy cash left after the planned buys
+    cash_check = dict(
+        cash_for_buys=_cash_after + _buy_total,           # cash before buys = cash + interest + sell proceeds
+        sell_proceeds=_sell_total,
+        cash_before_sells=_cash_after + _buy_total - _sell_total,
+        buys=_buy_total, buys_full_target=_buy_full, cash_left=_cash_after,
+        limited=[a["symbol"] for a in acts["BUY"] if _cash_limited(a)] + [a["symbol"] for a in _ins_cash],
+    )
 _rec_now = ENTRIES.get(AS_OF.strftime("%Y-%m")) if executed_today else None
 signal_source = ("live" if act_mode in ("orderplan", "incomplete")
                  else (_rec_now or {}).get("decided_from", "entry-day close") if executed_today else "latest close")
@@ -1072,6 +1099,23 @@ if not data_ok:
 
 # Full ranked universe with signal
 target_now = live_value / N_HOLD
+# Est. Qty / Buy Amount for new entries come from the engine's planned buys above (rank order, limited by
+# the cash actually available), so this table never suggests more than the cash allows.
+_plan_buy = {a["symbol"]: a for a in acts["BUY"]}
+_plan_nocash = {a["symbol"] for a in acts["SKIP"] if a["reason"] == "Insufficient cash"}
+
+
+def _est(sym, price):
+    """(est_qty, buy_amount, cash_limited) for a NEW ENTRY row."""
+    if sym in _plan_buy:
+        a = _plan_buy[sym]
+        return a["qty"], a["value"], _cash_limited(a)
+    if sym in _plan_nocash:
+        return 0, 0.0, True
+    q = math.floor(target_now / price)                   # not in the engine's plan (e.g. a kept saved choice)
+    return q, q * price, False
+
+
 sig_rows = []
 for sym in cur_ranked:
     i = cur_sc[sym]
@@ -1081,12 +1125,13 @@ for sym in cur_ranked:
         sig = "HOLD" if held else ("NEW ENTRY" if above else "SKIP — BELOW 200 DMA")
     else:
         sig = "ROTATION RISK" if held else "OUTSIDE TOP 6"
+    _eq, _ev, _el = _est(sym, i["price"]) if sig == "NEW ENTRY" else (None, None, False)
     sig_rows.append(dict(
         rank=cur_rank[sym], symbol=sym, category=CATEGORY[sym], score=i["score"],
         r1=i["r1"], r3=i["r3"], r6=i["r6"], r12=i["r12"], dma=i["dma"], price=i["price"],
         above_dma=above, held=held, signal=sig,
         target=target_now if sig in ("HOLD", "NEW ENTRY") else None,
-        est_qty=math.floor(target_now / i["price"]) if sig == "NEW ENTRY" else None,
+        est_qty=_eq, buy_amt=_ev, cash_limited=_el,
         price_date=cur_px_label(sym),
         behind=0 if (LIVE_VIEW and sym in live_quotes) else sessions_behind[sym]))
 for r in pos_rows:
@@ -1186,6 +1231,8 @@ LOCAL_CONFIG_PATH = BASE_DIR / "local_config.json"
 KEY_DIRS = [BASE_DIR / "keys", BASE_DIR.parent / "keys"]   # <project>/keys (git-ignored) or a sibling keys/
 XIRR_MIN_DAYS = 30                                # annualising a few days' return is meaningless
 MATCH_TOL_PCT = 5.0                               # reporting only: size difference shown as a match
+MY_PLAN_FROM = "2027-01"                          # plan vs actual uses MY order plan from this entry month
+MY_CASH_BUFFER = 200.0                            # ₹ kept free in MY order plan for brokerage/charges
 SHEET_EPOCH = datetime(1899, 12, 30)              # Google Sheets serial-date day 0
 TRADE_COLS = {"date": "Trade Date", "symbol": "Symbol", "side": "Side", "qty": "Quantity",
               "price": "Price", "charges": "Charges ₹", "month": "Entry Month", "order_id": "Order ID",
@@ -1457,6 +1504,59 @@ def _account_daily(accepted, cash_moves, capital_assumed, start):
     return rows, missing
 
 
+def my_order_plan(ed, strat, my_qty, my_avg, my_cash, live=None):
+    """MY ORDER PLAN (reporting only — the strategy rules and record are untouched).
+    WHICH ETFs: exactly the strategy's decisions for entry day `ed` (`strat` = its BUY/SELL/HOLD/SKIP
+    entries of that day). Your account is matched to the strategy's list: ETFs you hold that the
+    strategy does not keep are sold; an ETF the strategy keeps but you do not hold is bought if the
+    strategy buys it, or — if the strategy already holds it — only when it is above its 200-DMA.
+    HOW MUCH: the strategy's own engine, rebalance(), run on a copy of YOUR account (your units, your
+    cash) with those decisions: total value ÷ N_HOLD per new entry, rank order, min(target, cash left),
+    whole units, holdings never resized. Then MY_CASH_BUFFER ₹ is kept free for charges (last buy
+    trimmed if needed)."""
+    by = {a["symbol"]: a for a in strat}
+    rank = {s_: (a.get("rank") or 999) for s_, a in by.items()}
+    keep = {s_ for s_, a in by.items() if a["action"] in ("BUY", "HOLD")
+            or (a["action"] == "SKIP" and a["reason"] == "Insufficient cash")}
+    unpriced = sorted(s_ for s_ in my_qty if s_ not in etf_close.columns)
+    mine = {s_ for s_ in my_qty if s_ not in unpriced}
+    sells = [(s_, by[s_]["reason"] if s_ in by and by[s_]["action"] == "SELL" else "Not held by strategy")
+             for s_ in sorted(mine - keep, key=lambda x: (rank.get(x, 999), x))]
+    skips = [s_ for s_, a in by.items() if a["action"] == "SKIP" and a["reason"] != "Insufficient cash"]
+    buys = []
+    for s_ in sorted(keep - mine, key=lambda x: rank[x]):
+        a = by[s_]
+        if a["action"] == "HOLD" and not (a.get("dma200") is not None and a["signal_price"] > a["dma200"]):
+            skips.append(s_)                     # strategy holds it, you don't, and it is below its 200-DMA
+        else:
+            buys.append(s_)
+    st = new_state(my_cash)
+    for s_ in mine:
+        st["positions"][s_] = dict(qty=my_qty[s_], entry_date=ed, entry_price=my_avg[s_], peak=my_avg[s_],
+                                   cur=my_avg[s_], score_entry=float("nan"), entry_signal_date=ed)
+    dec = {"top6": sorted(keep | set(skips), key=lambda x: rank.get(x, 999)), "sell": sells, "buy": buys,
+           "skip": skips, "scores": {}}
+    rebalance(st, ed, ed, verbose=False, preview=True, decisions=dec, live=live)
+    log = [dict(a) for a in st["log"]]
+    for a in log:                                # show the strategy's rank for that day
+        a["rank"] = rank.get(a["symbol"], a["rank"])
+    left = st["cash"]
+    _b = [a for a in log if a["action"] == "BUY"]
+    if _b and left < MY_CASH_BUFFER:             # keep the buffer: trim the last buy by whole units
+        a = _b[-1]
+        cut = min(a["qty"], math.ceil((MY_CASH_BUFFER - left) / a["price"]))
+        a["qty"] -= cut
+        a["value"] = round(a["qty"] * a["price"], 2)
+        a["buffer_cut"] = cut
+        left += cut * a["price"]
+        if a["qty"] == 0:
+            a["action"], a["reason"] = "SKIP", "Insufficient cash"
+    return dict(log=log, cash=my_cash, unpriced=unpriced,
+                sells=sum(a["value"] for a in log if a["action"] == "SELL"),
+                buys=sum(a["value"] for a in log if a["action"] == "BUY"), cash_left=left,
+                buffer=MY_CASH_BUFFER)
+
+
 def build_account(trades, cash_moves, issues):
     """Average-cost holdings, realised/unrealised P&L (after charges), cash and plan vs actual."""
     held = {}                                   # sym -> {"qty", "cost"} (cost includes buy charges)
@@ -1553,12 +1653,44 @@ def build_account(trades, cash_moves, issues):
                 f *= s["qty"]
         return f
 
+    def _my_state_before(d):
+        """Your units {symbol: qty}, average fill {symbol: price excl. charges} and cash from the sheet:
+        trades dated BEFORE d (the entry day's own fills are what the plan is compared with) and cash
+        moves up to and including d. Same arithmetic as the account totals above."""
+        q, pc, cash = {}, {}, 0.0
+        for t in trades:
+            if t["row"] in ignored_rows or any(i["row"] == t["row"] for i in issues) or t["date"] >= d:
+                continue
+            s_ = t["symbol"]
+            if t["side"] == "SPLIT":
+                q[s_] = round(q.get(s_, 0) * t["qty"])
+            elif t["side"] == "BUY":
+                q[s_] = q.get(s_, 0) + t["qty"]
+                pc[s_] = pc.get(s_, 0.0) + t["qty"] * t["price"]
+                cash -= t["qty"] * t["price"] + t["charges"]
+            else:
+                if q.get(s_):
+                    pc[s_] -= pc[s_] / q[s_] * t["qty"]
+                q[s_] = q.get(s_, 0) - t["qty"]
+                cash += t["qty"] * t["price"] - t["charges"]
+        mv = [c for c in cash_moves if c["date"] <= d]
+        dep = sum(c["amount"] for c in mv if c["type"] == "Deposit")
+        wd = sum(c["amount"] for c in mv if c["type"] == "Withdrawal")
+        inc = sum(c["amount"] for c in mv if c["type"] in ("Dividend", "Interest"))
+        cash += (float(INITIAL_CAPITAL) if capital_assumed else dep - wd) + inc
+        q = {k: v for k, v in q.items() if v > 0}
+        return q, {k: pc[k] / q[k] for k in q}, cash
+
     pva = []
     if live_started:
         for m in live["monthly"]:
             ed, month = m["rebal_date"], m["rebal_date"].strftime("%Y-%m")
-            plan = {(a["symbol"], a["action"]): a for a in live["log"]
-                    if a["date"] == ed.date() and a["action"] in ("BUY", "SELL")}
+            _strat_day = [a for a in live["log"] if a["date"] == ed.date()]
+            plan_basis = "Strategy"
+            if month >= MY_PLAN_FROM:            # from MY_PLAN_FROM on, fills are compared with MY order plan
+                _mp = my_order_plan(ed, _strat_day, *_my_state_before(ed))
+                _strat_day, plan_basis = _mp["log"], "My plan"
+            plan = {(a["symbol"], a["action"]): a for a in _strat_day if a["action"] in ("BUY", "SELL")}
             actual = {}
             for t in trades:
                 if t["month"] == month and t["side"] in ("BUY", "SELL") and t["row"] not in ignored_rows:
@@ -1581,7 +1713,7 @@ def build_account(trades, cash_moves, issues):
                           else f"QTY DIFF ({a['qty'] - p['qty']:+d})")
                 # Execution vs the strategy close, in ₹ (+ = cost: bought higher / sold lower; − = saved)
                 slip = ((a_avg - p["price"]) * a["qty"] * (1 if side == "BUY" else -1)) if p and a else None
-                pva.append(dict(month=month, entry_day=ed.date(), symbol=sym, side=side,
+                pva.append(dict(month=month, entry_day=ed.date(), symbol=sym, side=side, plan_basis=plan_basis,
                                 plan_qty=p["qty"] if p else None, plan_price=p["price"] if p else None,
                                 actual_qty=a["qty"] if a else None, actual_avg=a_avg,
                                 charges=a["charges"] if a else None,
@@ -1605,6 +1737,16 @@ def build_account(trades, cash_moves, issues):
                                 total=slip + chg, total_pct=(slip + chg) / val * 100 if val else None,
                                 cumulative=cum,
                                 unmatched=sum(1 for r in pva if r["month"] == month and r["slippage"] is None)))
+
+    # MY ORDER PLAN for the current / next entry day (reporting only): the strategy's decisions of this run
+    # (order plan, preview or the recorded entry day) sized for your account. Holdings and cash = sheet rows
+    # before that entry day; prices = the same prices the strategy used (live in market hours).
+    if act_mode == "executed":
+        my_plan = my_order_plan(AS_OF, act_log, *_my_state_before(AS_OF))
+    else:
+        my_plan = my_order_plan(AS_OF, act_log, *_my_state_before(next_rebal),
+                                live=live_quotes if LIVE_VIEW else None)
+    my_plan["entry_day"] = (AS_OF if act_mode == "executed" else next_rebal).date()
 
     # E — XIRR (money-weighted, annualised) and F — time-weighted comparison since the start
     accepted = [t for t in trades if t["row"] not in ignored_rows]
@@ -1646,7 +1788,7 @@ def build_account(trades, cash_moves, issues):
         capital=capital, capital_assumed=capital_assumed, deposits=deposits, withdrawals=withdrawals,
         income=income, cash=cash_bal, market_value=mv, invested=invested_open, upnl=upnl,
         realised=realised, charges=charges, value=acct_value, pnl=pnl,
-        ret_pct=pnl / capital * 100 if capital else None)
+        ret_pct=pnl / capital * 100 if capital else None, my_plan=my_plan)
 
 
 _t_rows, _c_rows, account_error = read_trade_sheet()
@@ -1800,7 +1942,8 @@ live_sig_xl = pd.DataFrame([{
     "Momentum Score": r["score"], "1M %": r["r1"], "3M %": r["r3"], "6M %": r["r6"], "12M %": r["r12"],
     "200 DMA": r["dma"], "Current Price": r["price"], "Above 200 DMA": "YES" if r["above_dma"] else "NO",
     "Currently Held": "YES" if r["held"] else "NO", "Signal": r["signal"],
-    "Target Allocation": r["target"], "Est. Qty": r["est_qty"],
+    "Target Allocation": r["target"], "Est. Qty": r["est_qty"], "Est. Buy Amount": r["buy_amt"],
+    "Limited By Cash": "YES" if r["cash_limited"] else ("NO" if r["est_qty"] is not None else None),
     "Price Date": r["price_date"], "Data": "DELAYED" if r["behind"] else "CURRENT",
 } for r in sig_rows]).round(4)
 
@@ -1910,11 +2053,21 @@ if account is not None:
         "My Distance to Hard SL %": h["my_dist_sl"], "My Distance to Trail %": h["my_dist_trail"],
         "My Stop Status (ref)": h["my_stop_status"],
     } for h in account["holdings"]]).round(4)
+    my_xl["My_Order_Plan"] = pd.DataFrame([{
+        "Entry Day": account["my_plan"]["entry_day"], "Action": a["action"], "Symbol": a["symbol"],
+        "Rank": a["rank"], "Qty": a["qty"], "Price": a["price"], "Value": a["value"], "Target": a.get("target"),
+        "Limited By Cash": ("YES" if _cash_limited(a) else "NO") if a["action"] == "BUY" else None,
+        "Reason": a["reason"],
+    } for a in account["my_plan"]["log"]] + [{
+        "Entry Day": account["my_plan"]["entry_day"], "Action": "CASH",
+        "Reason": f"cash {account['my_plan']['cash']:.2f} + sells {account['my_plan']['sells']:.2f} − buys "
+                  f"{account['my_plan']['buys']:.2f} = left {account['my_plan']['cash_left']:.2f} "
+                  f"(buffer {MY_CASH_BUFFER:.0f})"}]).round(4)
     my_xl["My_Plan_vs_Actual"] = pd.DataFrame([{
         "Month": r["month"], "Entry Day": r["entry_day"], "Symbol": r["symbol"], "Side": r["side"],
         "Plan Qty": r["plan_qty"], "Plan Price (close)": r["plan_price"], "Actual Qty": r["actual_qty"],
         "Actual Avg Price": r["actual_avg"], "Charges": r["charges"], "Price Diff %": r["price_diff_pct"],
-        "₹ vs Close (+cost/−saved)": r["slippage"], "Status": r["status"],
+        "₹ vs Close (+cost/−saved)": r["slippage"], "Status": r["status"], "Plan Basis": r["plan_basis"],
     } for r in account["pva"]]).round(4)
     my_xl["My_Trades"] = pd.DataFrame([{
         "Sheet Row": t["row"], "Trade Date": t["date"].date(), "Symbol": t["symbol"], "Side": t["side"],
@@ -2208,7 +2361,7 @@ else:
         ("actual_qty", "Actual Qty", lambda v: "—" if v is None else str(v)),
         ("actual_avg", "Actual Avg Price", num), ("charges", "Charges ₹", lambda v: inr(v, 2)),
         ("price_diff_pct", "Price vs Close", pct), ("slippage", "₹ vs Close", inr),
-        ("status", "Status", None),
+        ("status", "Status", None), ("plan_basis", "Plan", None),
     ]
     _ref_cols = [
         ("symbol", "Symbol", None), ("qty", "My Qty", str), ("avg_fill", "Avg Fill (excl. charges)", num),
@@ -2252,11 +2405,41 @@ average price, P&amp;L, plan vs actual and reference stops are converted automat
     if _split_done:
         _split_html += ("<p class='muted'>✓ Split recorded in your sheet: "
                         + ", ".join(f"{g['symbol']} {g['ratio_txt']} ({g['date']})" for g in _split_done) + "</p>")
+    _mp = _a["my_plan"]
+    _mpa = {k: [a for a in _mp["log"] if a["action"] == k] for k in ("BUY", "SELL", "HOLD", "SKIP")}
+    _mp_word = {"executed": f"{AS_OF.date()} close", "orderplan": f"live {live_quote_time}"}.get(act_mode, "est.")
+    _mp_title = {"executed": f"recorded entry day {_mp['entry_day']} — what your plan was at the close",
+                 "orderplan": f"ORDER PLAN for today ({_mp['entry_day']}) · live prices {live_quote_time} IST",
+                 "incomplete": "⛔ DATA INCOMPLETE — do not trade on this plan"}.get(
+        act_mode, f"PREVIEW for the entry day {_mp['entry_day']} — final on that day")
+    _mp_lines = (
+        "".join(f"<div class='al'><b>SELL {a['symbol']}</b><span>all {a['qty']} units · {a['reason']} · "
+                  f"≈ {inr(a['value'])}</span></div>" for a in _mpa["SELL"])
+        + "".join(f"<div class='al'><b>BUY {a['symbol']}</b><span>#{a['rank']} · <b>{a['qty']}</b> × {num(a['price'])} "
+                f"({_mp_word}) = <b>{inr(a['value'])}</b>"
+                + (f"<br><span class='warn-txt'>⚠️ Limited by cash — use only {inr(a['value'])} (target "
+                   f"{inr(a['target'])})</span>" if _cash_limited(a) else "") + "</span></div>" for a in _mpa["BUY"])
+        + (f"<div class='al'><b>HOLD</b><span>{', '.join(a['symbol'] for a in _mpa['HOLD'])}</span></div>"
+           if _mpa["HOLD"] else "")
+        + (f"<div class='al'><b>SKIP</b><span>{', '.join(a['symbol'] + ' (' + a['reason'] + ')' for a in _mpa['SKIP'])}"
+           f"</span></div>" if _mpa["SKIP"] else "")) or "<div class='muted'>No trades.</div>"
+    _my_cash_html = (
+        f"<h3 id='myplan'>👤 My order plan — {_mp_title}</h3>"
+        f"<p class='muted'>The strategy's decisions (same ETFs, same rules) sized for <b>your</b> account: your value "
+        f"÷ {N_HOLD} per new ETF, rank order, limited by the cash you have, whole units, holdings not resized; "
+        f"{inr(MY_CASH_BUFFER)} kept free for charges. Uses your sheet rows before the entry day. Sell first, then buy "
+        f"in the order shown; if your broker's price differs, quantity = amount ÷ broker price, rounded down.</p>"
+        f"<div class='act a-buy'>{_mp_lines}</div>"
+        f"<div class='cashchk'>💰 Your cash {inr(_mp['cash'])} + your sells {inr(_mp['sells'])} = "
+        f"<b>{inr(_mp['cash'] + _mp['sells'])}</b> · buys {inr(_mp['buys'])} · left {inr(_mp['cash_left'])}"
+        + (f"<br>⚠️ Not priced (no Yahoo data), left out: {', '.join(_mp['unpriced'])}" if _mp["unpriced"] else "")
+        + "</div>")
     account_html = f"""
 {_split_html}
 <p class='muted'>From your Google Sheet: {len(account_trades)} trade row(s), {len(account_cash)} cash row(s), read
 {now_ist():%Y-%m-%d %H:%M} IST. Prices = {f"live {live_quote_time} IST" if LIVE_VIEW else f"{AS_OF.date()} close"}; P&L after charges (average-cost method).{_cap_note}{_latest_note}</p>
 {_issues_html}
+{_my_cash_html}
 <div class="kpis">{_acct_kpis}</div>
 <h3>My holdings vs strategy</h3>
 {table(_a["holdings"], _hold_cols, "tMyHold", _ok, lambda k, r: pn(r[k]) if k in ("upnl", "upnl_pct") else ("sym" if k == "symbol" else ""))}
@@ -2365,8 +2548,25 @@ def act_lines(items, fmt_fn):
 
 _px_word = {"executed": "exec", "orderplan": f"live {live_quote_time}"}.get(act_mode, "est.")
 buy_html = act_lines(acts["BUY"], lambda a:
-                     f"<b>{a['symbol']}</b><span>#{a['rank']} · Target {inr(a['target'])} · "
-                     f"{a['qty']} × {num(a['price'])} ({_px_word}) = {inr(a['value'])}</span>")
+                     f"<b>{a['symbol']}</b><span>#{a['rank']} · BUY <b>{a['qty']}</b> × {num(a['price'])} "
+                     f"({_px_word}) = <b>{inr(a['value'])}</b>"
+                     + (f"<br><span class='warn-txt'>⚠️ Limited by cash — use only {inr(a['value'])} (the cash left "
+                        f"after the buys above; full target {inr(a['target'])})</span>" if _cash_limited(a) else "")
+                     + "</span>")
+# Strategy cash check (public-safe: strategy record only; your own account's check is in My Account)
+if cash_check:
+    _cc = cash_check
+    cash_check_html = (
+        f"<div class='cashchk'>💰 <b>Cash for buys (strategy):</b> {inr(_cc['cash_for_buys'])} = cash "
+        f"{inr(_cc['cash_before_sells'])} + sells {inr(_cc['sell_proceeds'])} · buys {inr(_cc['buys'])} · "
+        f"left {inr(_cc['cash_left'])}"
+        + (f"<br>⚠️ Buys at the full target would need {inr(_cc['buys_full_target'])} — not enough cash, so "
+           f"<b>{', '.join(_cc['limited'])}</b> get{'s' if len(_cc['limited']) == 1 else ''} only the cash left "
+           f"(held positions are never trimmed)."
+           if _cc["limited"] else "")
+        + "</div>")
+else:
+    cash_check_html = ""
 hold_html = act_lines(acts["HOLD"], lambda a:
                       f"<b>{a['symbol']}</b><span>#{a['rank']} · {inr(a['value'])} · {pct(a['pnl_pct'])}</span>")
 sell_html = act_lines(acts["SELL"], lambda a:
@@ -2391,8 +2591,9 @@ if act_mode == "orderplan":
     act_banner = (f"🛒 ORDER PLAN — entry day {TODAY.date()} · signal and quantities from live prices at "
                   f"{live_quote_time} IST · NOT recorded yet")
     act_caption = (f"Today is the entry day: momentum, 200-DMA, ranking and stops use today's live Yahoo price "
-                   f"at {live_quote_time} IST as today's price. Quantities = target ÷ live price, whole units "
-                   f"(Yahoo may lag — check your broker's price). This run's choice is saved; the trade is recorded "
+                   f"at {live_quote_time} IST as today's price. Buy in the order shown, after the sells: each "
+                   f"BUY shows the units and the amount the strategy uses (the last buy may be limited by the cash left). "
+                   f"If your broker's price differs from Yahoo, quantity = amount shown ÷ your broker's price, rounded down. This run's choice is saved; the trade is recorded "
                    f"at today's close by the next run after 16:00 IST (the 20:15 evening run)."
                    + (f" No live quote for: {', '.join(order_plan_missing_quotes)} — last close used."
                       if order_plan_missing_quotes else ""))
@@ -2433,6 +2634,9 @@ actions_html = f"""
 <div class='banner {act_mode}'>{act_banner}</div>
 {act_data_warn}
 <p class='muted'>{act_caption}</p>
+{cash_check_html}
+{"<p class='muted'>👤 <a href='#myplan'>My order plan</a> — the same decisions sized for your own account (cash, "
+ "deposits, your units) — is in My Account below.</p>" if account is not None else ""}
 <div class='acts'>
  <div class='act a-buy'><h4>{act_prefix} · BUY ({len(acts['BUY'])})</h4>{buy_html}</div>
  <div class='act a-hold'><h4>{act_prefix} · HOLD ({len(acts['HOLD'])})</h4>{hold_html}</div>
@@ -2502,6 +2706,7 @@ sig_cols = [
     ("score", "Momentum Score", num), ("price", "Current Price", num), ("dma", "200 DMA", num),
     ("above_dma", "Above 200 DMA", yn), ("held", "Currently Held", yn),
     ("target", "Target Allocation", inr), ("est_qty", "Est. Qty", lambda v: "—" if v is None else str(v)),
+    ("buy_amt", "Est. Buy Amount", lambda v: "—" if v is None else inr(v)),
     ("r1", "1M %", pct), ("r3", "3M %", pct), ("r6", "6M %", pct), ("r12", "12M %", pct),
     ("category", "Category", None), ("price_date", "Price Date", lambda v: pxdate(v)),
 ]
@@ -2510,7 +2715,8 @@ signals_html = table(
     sig_rows, sig_cols, "tSig",
     lambda r: ("top" if r["rank"] <= N_HOLD else "") + (" more" if r["rank"] > SIG_SHOW else ""),
     lambda k, r: ("g" if r[k] else "r") if k == "above_dma" else
-    (pn(r[k]) if k in ("r1", "r3", "r6", "r12") else ("sym" if k == "symbol" else "")))
+    ("amber" if k in ("buy_amt", "est_qty") and r["cash_limited"] else
+     pn(r[k]) if k in ("r1", "r3", "r6", "r12") else ("sym" if k == "symbol" else "")))
 
 # ── Ranking trend table ──
 _trend_rows = [dict(now=r["now"], symbol=r["symbol"], category=r["category"], change=r["change"],
@@ -2811,6 +3017,8 @@ page_html = f"""<!DOCTYPE html>
  .banner.orderplan {{ background:{BLUE}; color:#0B1F2E; }} .banner.incomplete {{ background:{RD}; color:#fff; }}
  .marketopen {{ background:rgba(93,173,226,0.12); border:1px solid {BLUE}; border-radius:8px; padding:8px 14px; margin:12px 0; font-size:14px; }}
  .marketopen.nolive {{ background:rgba(158,158,158,0.12); border-color:{GRAY}; }}
+ .cashchk {{ background:rgba(245,166,35,0.10); border:1px solid {AMBER}; border-radius:8px; padding:8px 14px; margin:8px 0 12px; font-size:14px; }}
+ .warn-txt {{ color:{AMBER}; font-weight:600; }}
  .datawarn {{ background:rgba(231,76,60,0.12); border:1px solid {RD}; border-left:5px solid {RD};
    border-radius:8px; padding:10px 16px; margin:14px 0; font-size:14px; }}
  .datawarn p {{ margin:6px 0; }} .datawarn ul {{ margin:4px 0 6px; padding-left:22px; }}
@@ -2979,7 +3187,9 @@ closes and today's price are not used) — the trailing level the strategy check
 <h2 id="signals">Current Strategy Signals</h2>
 <p class='muted'><b>{"PREVIEW — " if signal_status == "PENDING" else ""}</b>Full ranked universe from
 {f"live prices {live_quote_time} IST (the {AS_OF.date()} close for ETFs without a live quote)" if LIVE_VIEW else f"the {AS_OF.date()} close"}{" (not the final signal)" if signal_status == "PENDING" else ""}.
-Top {N_HOLD} are highlighted. Target allocation = current portfolio value / {N_HOLD} = {inr(target_now)}.</p>
+Top {N_HOLD} are highlighted. Target allocation = current portfolio value / {N_HOLD} = {inr(target_now)}.
+Est. Qty / Est. Buy Amount = what the strategy buys in rank order with the cash actually available (sells + cash);
+amber = limited by cash (held positions are never trimmed, so the last buy may get less than the target).</p>
 <div class="collapsed">{signals_html}</div>
 <button class="morebtn" onclick="toggleMore(this)" data-more="Show all {len(sig_rows)} ETFs" data-less="Show top {SIG_SHOW} only">Show all {len(sig_rows)} ETFs</button>
 
@@ -3094,8 +3304,10 @@ summary = {
                                      "pnl", "pnl_pct", "hard_sl", "trail_sl", "dist_sl", "dist_trail",
                                      "status", "price_date")} for r in pos_rows],
     "actions": {k: [{f: a.get(f) for f in ("symbol", "rank", "qty", "price", "signal_price", "value",
-                                           "target", "reason", "pnl_pct")} for a in v]
+                                           "target", "reason", "pnl_pct")}
+                    | ({"cash_limited": _cash_limited(a)} if k == "BUY" else {}) for a in v]
                 for k, v in acts.items()},
+    "cash_check": cash_check,                     # strategy cash for the planned buys (None when executed)
     "account": None if account is None else {
         "value": account["value"], "pnl": account["pnl"], "ret_pct": account["ret_pct"],
         "cash": account["cash"], "charges": account["charges"], "realised": account["realised"],
@@ -3108,6 +3320,16 @@ summary = {
         "perf": account["perf"], "perf_live": account["perf_live"], "exec_total": account["exec_total"],
         "exec_latest": account["exec_months"][-1] if account["exec_months"] else None,
         "split_guide": split_guide,               # rows to add to the sheet after a split (private)
+        "my_plan": {                              # MY order plan: strategy decisions sized for your account
+            "entry_day": account["my_plan"]["entry_day"], "cash": account["my_plan"]["cash"],
+            "sells": account["my_plan"]["sells"], "buys": account["my_plan"]["buys"],
+            "cash_left": account["my_plan"]["cash_left"], "buffer": account["my_plan"]["buffer"],
+            "unpriced": account["my_plan"]["unpriced"],
+            "actions": {k: [{f: a.get(f) for f in ("symbol", "rank", "qty", "price", "value", "target", "reason")}
+                            | ({"cash_limited": _cash_limited(a)} if k == "BUY" else {})
+                            for a in account["my_plan"]["log"] if a["action"] == k]
+                        for k in ("BUY", "SELL", "HOLD", "SKIP")},
+        },
         "holdings": [{k: h[k] for k in ("symbol", "qty", "avg_cost", "value", "upnl", "upnl_pct",
                                          "strategy_qty", "status", "price", "avg_fill", "my_peak",
                                          "my_hard_sl", "my_trail_sl", "my_dist_sl", "my_dist_trail",

@@ -179,6 +179,45 @@ def account_lines(s):
     return out
 
 
+def cash_lines(s):
+    """💰 cash check: strategy cash for the buys, and (private) your own cash + your sells."""
+    out, cc = [], s.get("cash_check")
+    if not cc:
+        return out
+    out += ["", f"💰 Strategy cash for buys: {inr(cc['cash_for_buys'])} (cash {inr(cc['cash_before_sells'])} + "
+                f"sells {inr(cc['sell_proceeds'])}) · buys {inr(cc['buys'])} · left {inr(cc['cash_left'])}"]
+    if cc.get("limited"):
+        out.append(f"⚠️ Full targets would need {inr(cc['buys_full_target'])} — "
+                   f"{', '.join(esc(x) for x in cc['limited'])} limited to the cash left (held positions are never trimmed)")
+    return out
+
+
+def my_plan_lines(s, title):
+    """👤 MY ORDER PLAN block (private summary only): the strategy's decisions sized for your account."""
+    mp = (s.get("account") or {}).get("my_plan")
+    if not mp:
+        return []
+    a = mp["actions"]
+    out = [f"👤 <b>{title}</b>"]
+    for x in a["SELL"]:
+        out.append(f"🔴 SELL {esc(x['symbol'])} — all {x['qty']} units ({esc(x['reason'])}) ≈ {inr(x['value'])}")
+    for x in a["BUY"]:
+        out.append(f"🟢 BUY {esc(x['symbol'])} — <b>{x['qty']}</b> units × {num(x['price'])} = <b>{inr(x['value'])}</b>")
+        if x.get("cash_limited"):
+            out.append(f"   ⚠️ limited by cash: use only {inr(x['value'])} (target {inr(x['target'])})")
+    if a["HOLD"]:
+        out.append("⚪ HOLD: " + ", ".join(esc(x["symbol"]) for x in a["HOLD"]))
+    if a["SKIP"]:
+        out.append("🟡 SKIP: " + ", ".join(f"{esc(x['symbol'])} ({esc(x['reason'])})" for x in a["SKIP"]))
+    if not (a["SELL"] or a["BUY"]):
+        out.append("No trades for your account.")
+    out.append(f"💰 Your cash {inr(mp['cash'])} + your sells {inr(mp['sells'])} = {inr(mp['cash'] + mp['sells'])} · "
+               f"buys {inr(mp['buys'])} · left {inr(mp['cash_left'])} ({inr(mp['buffer'])} kept for charges)")
+    if mp.get("unpriced"):
+        out.append("⚠️ Not priced, left out: " + ", ".join(esc(x) for x in mp["unpriced"]))
+    return out
+
+
 def msg_order_plan(s):
     a = s["actions"]
     month = month_name(s["next_exec_date"])
@@ -188,10 +227,16 @@ def msg_order_plan(s):
     if s.get("kept_decision"):
         lines[1:2] = [f"{d(s['next_exec_date'])} · ETF choice kept from your earlier run: "
                       f"{esc(s['kept_decision'])} · quantities from live prices at {esc(s['live_quote_time'])} IST"]
+    mine = my_plan_lines(s, "MY ORDER PLAN — your account (place these orders)")
+    if mine:
+        lines += mine + ["", "📐 <b>Strategy plan</b> (₹3 lakh model — reference)"]
     if a["BUY"]:
         lines.append("🟢 <b>BUY</b>")
-        lines += [f"• {esc(x['symbol'])} — <b>{x['qty']}</b> units × {num(x['price'])} = {inr(x['value'])} "
-                  f"(target {inr(x['target'])})" for x in a["BUY"]]
+        for x in a["BUY"]:
+            lines.append(f"• {esc(x['symbol'])} — <b>{x['qty']}</b> units × {num(x['price'])} = <b>{inr(x['value'])}</b>")
+            if x.get("cash_limited"):
+                lines.append(f"   ⚠️ limited by cash: use only {inr(x['value'])} (cash left after the buys above; "
+                             f"full target {inr(x['target'])})")
     if a["SELL"]:
         lines.append("🔴 <b>SELL</b>")
         lines += [f"• {esc(x['symbol'])} — all {x['qty']} units ({esc(x['reason'])}) ≈ {inr(x['value'])}"
@@ -202,11 +247,14 @@ def msg_order_plan(s):
         lines.append("🟡 <b>SKIP</b>: " + ", ".join(f"{esc(x['symbol'])} ({esc(x['reason'])})" for x in a["SKIP"]))
     if not any(a.values()):
         lines.append("No trades today.")
+    lines += cash_lines(s)
     if s.get("order_plan_missing_quotes"):
         lines.append("⚠️ No live quote for " + ", ".join(esc(x) for x in s["order_plan_missing_quotes"])
                      + " — last close used.")
-    lines += ["", "Yahoo prices can lag — use your broker's live price: quantity = target ÷ price, rounded "
-                  "down. This choice is saved and recorded at today's close by the 20:15 evening run."]
+    lines += ["", "Sell first, then buy in the order shown" + (" (your plan above)" if mine else "")
+                  + ". Yahoo prices can lag: if your broker's price differs, "
+                  "quantity = amount shown ÷ broker price, rounded down. This choice is saved and recorded at "
+                  "today's close by the 20:15 evening run."]
     return "\n".join(lines) + footer()
 
 
@@ -235,7 +283,8 @@ def msg_executed(s):
              f"Entry day {d(s['last_exec_date'])} · fills at that day's close · "
              f"decision: {esc(s.get('signal_source', ''))}", ""]
     for x in a["BUY"]:
-        lines.append(f"🟢 BUY {esc(x['symbol'])} {x['qty']} × {num(x['price'])} = {inr(x['value'])}")
+        lines.append(f"🟢 BUY {esc(x['symbol'])} {x['qty']} × {num(x['price'])} = {inr(x['value'])}"
+                     + (" (limited by cash left)" if x.get("cash_limited") else ""))
     for x in a["SELL"]:
         lines.append(f"🔴 SELL {esc(x['symbol'])} {x['qty']} × {num(x['price'])} = {inr(x['value'])} "
                      f"({esc(x['reason'])}, {pct(x['pnl_pct'])})")
@@ -245,6 +294,9 @@ def msg_executed(s):
         lines.append("🟡 SKIP: " + ", ".join(f"{esc(x['symbol'])} ({esc(x['reason'])})" for x in a["SKIP"]))
     lines += ["", f"Portfolio after: {inr(s['value'])} · cash {inr(s['cash'])} · "
                   f"{s['n_positions']} positions"]
+    mine = my_plan_lines(s, "Your plan at the close (compare with your fills)")
+    if mine:
+        lines += [""] + mine
     return "\n".join(lines) + footer()
 
 

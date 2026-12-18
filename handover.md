@@ -326,7 +326,36 @@ Exit codes: 2 data, 3 Excel, 4 HTML, 5 summary (mapped to messages by the workfl
   (`fitChartsForDevice()`: dragmode off, fixed axes, ~80 % height), horizontal P&L bars, value chart
   without the cash line (cash in hover). Labels: "Market open" banner only with live prices (else "No
   live prices today" — holiday/Yahoo not updated); Signals caption and Ranking "Now" say live when live;
-  Telegram exit-risk header says live; holiday entry day → "NO LIVE PRICES TODAY". Plan vs actual and
+  Telegram exit-risk header says live; holiday entry day → "NO LIVE PRICES TODAY".
+  **Buy amounts & cash check (2026-12-18, reporting only)**: the engine sizes each new entry at total value ÷ 6
+  but spends `min(target, cash left)` in rank order; held winners are never trimmed, so when they have grown the
+  last buy gets only the cash left (Dec 2026: 3 buys, target ₹51,099 each, cash ₹1.42 L → BANKBEES ₹40,007).
+  The order plan used to print "target ₹51,099" on every BUY and say "quantity = target ÷ price", so it read as
+  3 × ₹51k. Now: BUY lines (page + Telegram 🛒 / ✅) show units × price = **amount**, a buy smaller than
+  floor(target ÷ price) units is marked "⚠️ limited by cash — use only ₹X" (`_cash_limited()`, computed from the
+  engine's log, the log itself is not changed); instruction = "sell first, buy in the order shown; quantity =
+  amount shown ÷ broker price". 💰 cash box (`cash_check`, preview/order plan only, public-safe: strategy cash
+  before sells + sell proceeds vs buys). Signals table/`Live_Signals`: Est. Qty and new **Est. Buy Amount** /
+  **Limited By Cash** come from the engine's planned buys (amber when limited). Proven offline (fake Yahoo data,
+  order plan / executed / preview / CI + sheet stub): all Excel sheets identical except the new Live_Signals
+  columns and capped Est. Qty; saved entry decisions identical; public page/summary without the 👤 line.
+  **👤 My order plan (2026-12-18, reporting only — strategy rules/record untouched)**: `my_order_plan()` takes
+  the strategy's decisions for the entry day (its BUY/SELL/HOLD/SKIP entries: order plan, preview or the recorded
+  day) and sizes them for the user's account by running the SAME engine (`rebalance(..., decisions=…,
+  preview=True)`) on a copy of the account: units + average fill + cash from Sheet rows **before** the entry day
+  (`_my_state_before`, cash moves up to that day; same arithmetic as the account cash), so deposits are used.
+  Matching (user choice 1a): ETFs held but not kept by the strategy → SELL ("Not held by strategy"); an ETF the
+  strategy keeps but the user lacks → BUY if the strategy buys it, or if the strategy already holds it only when
+  above its 200-DMA (else SKIP). Sizing = engine: your value ÷ 6, rank order, min(target, cash), whole units, no
+  resizing; then `MY_CASH_BUFFER` ₹200 kept free (last buy trimmed by whole units, choice 2a). Shown first in the
+  🛒 Telegram order plan ("MY ORDER PLAN", strategy plan below as reference), in ✅ executed messages ("your plan
+  at the close"), in My Account (`#myplan`, private; the public Actions section only links to it), Excel
+  `My_Order_Plan`, `summary.account.my_plan`. Plan vs actual (choice 3a): from `MY_PLAN_FROM` = 2027-01 the
+  fills are compared with MY plan at the entry-day close (column `Plan Basis`); earlier months stay "Strategy";
+  execution cost is still price vs the strategy close. Extra cash (e.g. a deposit) stays as cash until a slot
+  opens — the no-resizing rule is kept. Tested offline (order plan / preview / executed / CI, fake sheet with
+  a deposit + an extra ETF, plan-vs-actual from Nov, buffer trim): all original Excel columns identical.
+  Plan vs actual and
   My holdings: same ETF/side within ±`MATCH_TOL_PCT` (5 %) of the plan value/qty = "MATCH (size …)"
   (order plan sizes from live prices, record from the close) — reporting only.
   `Hist_Open_Positions` peak/trail now use the stored engine peak. Workflow HTML check: > 150 KB + charts.
@@ -425,6 +454,10 @@ Exit codes: 2 data, 3 Excel, 4 HTML, 5 summary (mapped to messages by the workfl
 17. 2026-11-20 late-run guard: GitHub cron delays (6–10 h since 2026-10-30) caused midday alerts at
     ~23:00 and evening alerts at ~03:00–05:00 IST, and a missed Nov 2 reminder. Late scheduled runs now
     update the page silently; reminder silent after 15:15 IST; alert baseline `notified_summary` (§9).
+
+18. 2026-12-18 order plan shows the real buy amount per ETF, "limited by cash" mark on the last buy, strategy
+    cash check, cash-capped Est. Qty in Signals; 👤 My order plan (strategy decisions sized for the user's
+    account, deposits used, ₹200 buffer; plan vs actual on My plan from 2027-01) (§10). Strategy unchanged.
 
 ## 14. What was tried and did NOT work / was reverted (don't repeat)
 
