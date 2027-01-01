@@ -174,13 +174,13 @@
     },
     "2027-01": {
       "entry_date": "2027-01-01",
-      "decided_from": "entry-day run, live prices 15:25 IST",
+      "decided_from": "entry-day run, live prices 15:34 IST",
       "top6": [
         "MONQ50",
         "PHARMABEES",
         "PVTBANIETF",
-        "MAFANG",
         "INTERNET",
+        "MAFANG",
         "BANKBEES"
       ],
       "buy": [
@@ -201,20 +201,20 @@
         "BANKBEES"
       ],
       "scores": {
-        "MONQ50": 31.0296,
-        "PHARMABEES": 20.1296,
-        "PVTBANIETF": 12.4873,
-        "MAFANG": 11.533,
+        "MONQ50": 31.6098,
+        "PHARMABEES": 20.2416,
+        "PVTBANIETF": 13.0543,
         "INTERNET": 11.5269,
-        "BANKBEES": 9.6293,
-        "HDFCGROWTH": 9.416,
-        "ITBEES": 9.1545,
-        "MOREALTY": 7.5189,
-        "TOP10ADD": 7.2387
+        "MAFANG": 11.1416,
+        "BANKBEES": 9.7151,
+        "HDFCGROWTH": 9.4074,
+        "ITBEES": 9.2158,
+        "TOP10ADD": 7.2274,
+        "PSUBNKBEES": 7.1021
       },
       "saved": {
-        "at_ist": "2027-01-01 15:25",
-        "run_id": "53122157477"
+        "at_ist": "2027-01-01 15:34",
+        "run_id": "53123042261"
       }
     }
   }
