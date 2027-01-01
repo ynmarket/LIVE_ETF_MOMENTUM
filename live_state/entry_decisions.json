@@ -171,6 +171,55 @@
         "PSUBNKBEES": 108.01,
         "PVTBANIETF": 32.12
       }
+    },
+    "2027-01": {
+      "entry_date": "2027-01-01",
+      "decided_from": "entry-day run, live prices 09:37 IST",
+      "top6": [
+        "MONQ50",
+        "PHARMABEES",
+        "PVTBANIETF",
+        "INTERNET",
+        "HDFCGROWTH",
+        "BANKBEES"
+      ],
+      "buy": [
+        "INTERNET",
+        "HDFCGROWTH"
+      ],
+      "skip": [],
+      "sell": [
+        {
+          "symbol": "MAFANG",
+          "reason": "Rotation"
+        },
+        {
+          "symbol": "PSUBNKBEES",
+          "reason": "Rotation"
+        }
+      ],
+      "hold": [
+        "MONQ50",
+        "PHARMABEES",
+        "PVTBANIETF",
+        "BANKBEES"
+      ],
+      "scores": {
+        "MONQ50": 20.9634,
+        "PHARMABEES": 19.2334,
+        "PVTBANIETF": 11.8494,
+        "INTERNET": 11.1507,
+        "HDFCGROWTH": 8.4462,
+        "BANKBEES": 8.4162,
+        "ITBEES": 8.0058,
+        "MOREALTY": 6.5613,
+        "PSUBNKBEES": 6.0072,
+        "MODEFENCE": 5.6013
+      },
+      "saved": {
+        "at_ist": "2027-01-01 09:37",
+        "run_id": "53086264885"
+      }
     }
   }
 }
