@@ -215,6 +215,15 @@
       "saved": {
         "at_ist": "2027-01-01 15:39",
         "run_id": "53123632809"
+      },
+      "closes": {
+        "BANKBEES": 651.81,
+        "INTERNET": 15.21,
+        "MAFANG": 229.85,
+        "MONQ50": 205.19,
+        "PHARMABEES": 32.17,
+        "PSUBNKBEES": 101.01,
+        "PVTBANIETF": 31.78
       }
     }
   }
