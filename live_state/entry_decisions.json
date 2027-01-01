@@ -174,7 +174,7 @@
     },
     "2027-01": {
       "entry_date": "2027-01-01",
-      "decided_from": "entry-day run, live prices 15:34 IST",
+      "decided_from": "entry-day run, live prices 15:39 IST",
       "top6": [
         "MONQ50",
         "PHARMABEES",
@@ -213,8 +213,8 @@
         "PSUBNKBEES": 7.1021
       },
       "saved": {
-        "at_ist": "2027-01-01 15:34",
-        "run_id": "53123042261"
+        "at_ist": "2027-01-01 15:39",
+        "run_id": "53123632809"
       }
     }
   }
